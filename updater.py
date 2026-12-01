@@ -8,10 +8,13 @@ import sys
 import subprocess
 import html
 import shutil
+import hashlib
 
 # --- Настройки ---
 DOCKERFILE_PATH = "Dockerfile"
+STATE_FILE = ".trivy-state.json"
 GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN")  # Опционально, для обхода лимитов GitHub API
+GITHUB_EVENT_NAME = os.environ.get("GITHUB_EVENT_NAME", "")
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
 DOCKER_USR = os.environ.get("DOCKER_USR")
@@ -59,7 +62,7 @@ def semver_key(v):
     return tuple(map(int, parts)) if parts else (0,)
 
 def get_latest_alpine_version():
-    """Получить последнюю стабильную версию Alpine (не latest)."""
+    """Получить последнюю стабильную semver-версию Alpine (X.Y.Z, без snapshot/edge)."""
     url = "https://registry.hub.docker.com/v2/repositories/library/alpine/tags?page_size=100&ordering=last_updated"
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
@@ -67,10 +70,14 @@ def get_latest_alpine_version():
             if response.status == 200:
                 data = json.loads(response.read().decode())
                 tags = data.get("results", [])
+                versions = []
                 for tag in tags:
                     tag_name = tag.get("name", "")
-                    if tag_name != "latest" and re.match(r"^\d+(\.\d+)*$", tag_name):
-                        return tag_name
+                    if re.match(r"^\d+\.\d+\.\d+$", tag_name):
+                        versions.append(tag_name)
+                if versions:
+                    versions.sort(key=semver_key, reverse=True)
+                    return versions[0]
     except Exception as e:
         print(f"❌ Ошибка запроса Alpine: {e}")
     print("❌ Не удалось найти стабильную версию Alpine.")
@@ -255,6 +262,51 @@ def run_trivy_scan(image_name, sarif_output="trivy-results.sarif", json_output="
         print(f"❌ Ошибка выполнения Trivy сканирования: {e}")
         return None
 
+def build_scan_signature(scan_report):
+    """Построить детерминированную подпись результатов сканирования для подавления повторного спама."""
+    if not scan_report:
+        return None
+    vuln_keys = sorted(
+        {
+            (v.get("component") or "", v.get("cve") or "", v.get("pkg") or "", v.get("severity") or "")
+            for v in scan_report.get("all_vulns", [])
+        }
+    )
+    payload = {
+        "total_critical": scan_report.get("total_critical", 0),
+        "total_high": scan_report.get("total_high", 0),
+        "vulns": vuln_keys,
+    }
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+def load_previous_scan_signature(state_file=STATE_FILE):
+    """Загрузить подпись предыдущего сканирования из локального файла состояния."""
+    if not os.path.exists(state_file):
+        return None
+    try:
+        with open(state_file, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data.get("signature")
+    except Exception as e:
+        print(f"⚠️ Не удалось прочитать {state_file}: {e}")
+        return None
+
+def save_scan_signature(signature, scan_report, state_file=STATE_FILE):
+    """Сохранить подпись текущего сканирования для следующего запуска."""
+    if not signature:
+        return
+    try:
+        data = {
+            "signature": signature,
+            "total_critical": scan_report.get("total_critical", 0),
+            "total_high": scan_report.get("total_high", 0),
+        }
+        with open(state_file, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+    except Exception as e:
+        print(f"⚠️ Не удалось сохранить {state_file}: {e}")
+
 def check_and_update_dockerfile(dockerfile_path, only_components=None, force_relax_keep=False):
     """
     Проверить и обновить версии компонентов в Dockerfile.
@@ -426,7 +478,18 @@ def update_dockerfile(dockerfile_path):
             print("❌ Ошибка авторизации в Docker Hub.")
 
     # Шаг 5: Формирование и отправка уведомления в Telegram
-    if all_changes or (scan_report and (scan_report["total_critical"] > 0 or scan_report["total_high"] > 0)):
+    current_signature = build_scan_signature(scan_report)
+    previous_signature = load_previous_scan_signature()
+    has_vulns = bool(scan_report and (scan_report["total_critical"] > 0 or scan_report["total_high"] > 0))
+    is_manual_run = (GITHUB_EVENT_NAME == "workflow_dispatch")
+    vulns_changed = (current_signature is not None and current_signature != previous_signature)
+
+    if current_signature is not None:
+        save_scan_signature(current_signature, scan_report)
+
+    should_notify = bool(all_changes) or (has_vulns and (is_manual_run or vulns_changed))
+
+    if should_notify:
         msg_parts = []
         if all_changes:
             msg_parts.append("✅ <b>Обновления Dockerfile применены!</b>\n")
@@ -448,6 +511,8 @@ def update_dockerfile(dockerfile_path):
             msg_parts.append(f"\n📤 Образ успешно отправлен в Docker Hub: <code>{image_name}</code>")
 
         send_telegram_notification("\n".join(msg_parts))
+    elif has_vulns:
+        print("ℹ️ Изменений в Dockerfile нет, и состав уязвимостей не изменился с прошлой проверки — повторное уведомление в Telegram подавлено.")
     else:
         print("ℹ️ Изменений не обнаружено и критических уязвимостей нет. Сборка завершена.")
 

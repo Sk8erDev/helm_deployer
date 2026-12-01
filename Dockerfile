@@ -1,4 +1,4 @@
-FROM alpine:20261128
+FROM alpine:3.24.4
 ARG TARGETARCH
 ENV KUBECTL_DIR=/usr/local/bin
 # github: helm/helm (keep-major)
@@ -10,8 +10,8 @@ ENV CR_VERSION=0.22.1
 ENV SOPS_VERSION=3.13.3
 # github: werf/kubedog
 ENV KUBEDOG_VERSION=0.13.0
-# github: werf/werf (keep-minor)
-ENV WERF_VERSION=1.2.336
+# github: werf/werf (keep-major)
+ENV WERF_VERSION=2.85.2
 ENV PATH=$PATH:$HELM_HOME
 ENV YC_HOME=/yc
 ENV GPG_KEY_DIR=/root/.gnupg

@@ -20,6 +20,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Restore Trivy scan state cache
+        uses: actions/cache@v4
+        with:
+          path: .trivy-state.json
+          key: trivy-state-${{ github.run_id }}
+          restore-keys: |
+            trivy-state-
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:

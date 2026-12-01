@@ -10,3 +10,4 @@ __pycache__/
 *.pyc
 agy
 trivy-results.*
+.trivy-state.json
