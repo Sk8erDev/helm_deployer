@@ -11,7 +11,7 @@ ENV SOPS_VERSION=3.13.3
 # github: werf/kubedog
 ENV KUBEDOG_VERSION=0.13.0
 # github: werf/werf (keep-major)
-ENV WERF_VERSION=2.86.0
+ENV WERF_VERSION=2.87.0
 ENV PATH=$PATH:$HELM_HOME
 ENV YC_HOME=/yc
 ENV GPG_KEY_DIR=/root/.gnupg
